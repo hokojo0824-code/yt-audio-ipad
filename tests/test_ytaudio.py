@@ -57,7 +57,6 @@ def test_video_options(tmp_path):
     o = ytaudio.build_options(tmp_path, video=True)
     assert o["format"] == ytaudio.VIDEO_FORMAT
     assert o["merge_output_format"] == "mp4"
-    assert o["outtmpl"] == str(tmp_path / "%(title)s.%(ext)s")
     assert o["noplaylist"] is True
 
 
@@ -110,7 +109,8 @@ class FakeYDL:
 
     def prepare_filename(self, info):
         t = self.opts["outtmpl"]
-        return t.replace("%(title)s", info["title"]).replace("%(id)s", info["id"]).replace("%(ext)s", info["ext"])
+        return (t.replace("%(title)s", info["title"]).replace("%(id)s", info["id"])
+                 .replace("%(ext)s", info["ext"]).replace("%(height)s", str(info.get("height"))))
 
 
 @pytest.fixture
@@ -162,9 +162,9 @@ def test_same_title_different_video_gets_id_suffix(fake, capsys):
 def test_main_video_mode_saves_to_video_dir(fake, capsys):
     FakeYDL.info = {"title": "뮤비", "id": "vid", "ext": "mp4", "height": 1080}
     assert ytaudio.main(["--video", URL]) == 0
-    assert FakeYDL.downloaded == [str(fake / "영상" / "뮤비.mp4")]
+    assert FakeYDL.downloaded == [str(fake / "영상" / "뮤비 (1080p).mp4")]
     out = capsys.readouterr().out
-    assert "뮤비.mp4" in out and "1080p" in out and "영상 폴더" in out
+    assert "뮤비 (1080p).mp4" in out and "1080p" in out and "영상 폴더" in out
     assert "저화질" not in out
 
 
@@ -242,7 +242,7 @@ def test_main_4k_converts_to_hevc(fake, monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(ytaudio, "convert_to_hevc", lambda ydl, path, height: calls.append((path.name, height)) or path)
     assert ytaudio.main(["--video", URL]) == 0
-    assert calls == [("4K뮤비.mp4", 2160)]
+    assert calls == [("4K뮤비 (2160p).mp4", 2160)]
     out = capsys.readouterr().out
     assert "2160p" in out and "HEVC" in out
 
@@ -300,3 +300,36 @@ def test_quality_value_not_mistaken_for_url_text(fake):
     FakeYDL.info = {"title": "뮤비", "id": "vid", "ext": "mp4", "height": 1080, "vcodec": "avc1"}
     assert ytaudio.main(["--video", "--quality", "1080p", URL]) == 0
     assert FakeYDL.calls == [URL]
+
+
+# --- pip 경고 정리 / 화질별 파일 이름 ------------------------------------------
+
+def test_update_ytdlp_removes_pip_import_hooks(monkeypatch):
+    import pip._internal.cli.main as pipmain
+
+    class Hook:
+        def find_spec(self, *a, **k):
+            return None
+
+    before = list(sys.meta_path)
+
+    def fake_pip(args):
+        sys.meta_path.insert(0, Hook())
+        return 0
+
+    monkeypatch.setattr(pipmain, "main", fake_pip)
+    assert ytaudio.update_ytdlp() is True
+    assert sys.meta_path == before
+    import logging
+    assert logging.getLogger("pip").level >= logging.ERROR
+
+
+def test_video_filename_includes_quality(tmp_path):
+    o = ytaudio.build_options(tmp_path, video=True)
+    assert o["outtmpl"] == str(tmp_path / "%(title)s (%(height)sp).%(ext)s")
+    o = ytaudio.build_options(tmp_path, video=True, with_id=True)
+    assert o["outtmpl"] == str(tmp_path / "%(title)s (%(height)sp) [%(id)s].%(ext)s")
+
+
+def test_audio_filename_unchanged(tmp_path):
+    assert ytaudio.build_options(tmp_path)["outtmpl"] == str(tmp_path / "%(title)s.%(ext)s")

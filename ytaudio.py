@@ -49,7 +49,8 @@ def parse_quality(label) -> "int | None":
 
 
 def build_options(out_dir: Path, with_id: bool = False, video: bool = False, max_height=None) -> dict:
-    name = "%(title)s [%(id)s].%(ext)s" if with_id else "%(title)s.%(ext)s"
+    base = "%(title)s (%(height)sp)" if video else "%(title)s"  # 영상은 화질별로 따로 저장
+    name = f"{base} [%(id)s].%(ext)s" if with_id else f"{base}.%(ext)s"
     opts = {
         "format": VIDEO_FORMAT if video else AUDIO_FORMAT,
         "outtmpl": str(out_dir / name),
@@ -108,13 +109,23 @@ def self_update(path: Path, fetch=_fetch) -> bool:
 
 
 def update_ytdlp() -> bool:
-    """yt-dlp를 최신으로 올린다. pip를 프로세스 안에서 직접 호출한다."""
+    """yt-dlp를 최신으로 올린다. pip를 프로세스 안에서 직접 호출한다.
+
+    pip는 설치 중 '다른 모듈을 불러오는지' 감시하는 장치를 남겨서, 이후 yt-dlp를
+    불러올 때 DEPRECATION 경고를 잔뜩 찍는다. 끝나면 그 장치를 걷어내고 pip 로그를 끈다.
+    """
+    import logging
+
+    meta_path = list(sys.meta_path)
     try:
         from pip._internal.cli.main import main as pip_main
 
         return pip_main(["install", "--user", "--upgrade", "--quiet", "yt-dlp"]) == 0
     except BaseException:  # pip가 SystemExit을 던질 수도 있음
         return False
+    finally:
+        sys.meta_path[:] = meta_path
+        logging.getLogger("pip").setLevel(logging.ERROR)
 
 
 # --- 영상 변환 ----------------------------------------------------------------
