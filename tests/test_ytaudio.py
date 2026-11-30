@@ -56,7 +56,6 @@ def test_audio_options_have_no_merge(tmp_path):
 def test_video_options(tmp_path):
     o = ytaudio.build_options(tmp_path, video=True)
     assert o["format"] == ytaudio.VIDEO_FORMAT
-    assert o["format"].startswith("bv*[height>1080][height<=2160]+ba[ext=m4a]/bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/")
     assert o["merge_output_format"] == "mp4"
     assert o["outtmpl"] == str(tmp_path / "%(title)s.%(ext)s")
     assert o["noplaylist"] is True
@@ -264,3 +263,40 @@ def test_main_conversion_failure_keeps_original(fake, monkeypatch, capsys):
     assert ytaudio.main(["--video", URL]) == 1
     out = capsys.readouterr().out
     assert "변환" in out and "원본" in out
+
+
+# --- 화질 선택 (--quality) ----------------------------------------------------
+
+def test_parse_quality_labels():
+    for label, want in (("최대화질", None), ("max", None), ("1080p", 1080), ("1080", 1080), ("720p", 720), (" 720p ", 720)):
+        assert ytaudio.parse_quality(label) == want
+
+
+def test_parse_quality_unknown_falls_back_to_max():
+    assert ytaudio.parse_quality("4k?") is None
+
+
+def test_video_options_with_limit(tmp_path):
+    o = ytaudio.build_options(tmp_path, video=True, max_height=720)
+    assert o["format"] == "bv*+ba[ext=m4a]/bv*+ba/b"
+    assert o["format_sort"] == ["res:720", "vcodec:h264"]
+
+
+def test_video_options_max(tmp_path):
+    o = ytaudio.build_options(tmp_path, video=True)
+    assert o["format_sort"] == ["res:2160", "vcodec:h264"]
+
+
+def test_main_passes_quality(fake, monkeypatch):
+    seen = []
+    real = ytaudio.build_options
+    monkeypatch.setattr(ytaudio, "build_options", lambda *a, **k: seen.append(k.get("max_height")) or real(*a, **k))
+    FakeYDL.info = {"title": "뮤비", "id": "vid", "ext": "mp4", "height": 720, "vcodec": "avc1"}
+    assert ytaudio.main(["--video", "--quality", "720p", URL]) == 0
+    assert seen and all(h == 720 for h in seen)
+
+
+def test_quality_value_not_mistaken_for_url_text(fake):
+    FakeYDL.info = {"title": "뮤비", "id": "vid", "ext": "mp4", "height": 1080, "vcodec": "avc1"}
+    assert ytaudio.main(["--video", "--quality", "1080p", URL]) == 0
+    assert FakeYDL.calls == [URL]

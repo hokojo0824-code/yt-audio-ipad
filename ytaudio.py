@@ -20,14 +20,12 @@ OUT_DIR = Path.home() / "Documents" / "음원"
 VIDEO_DIR = Path.home() / "Documents" / "영상"
 
 AUDIO_FORMAT = "bestaudio[ext=m4a]"  # 원본 음질 그대로, 변환 없음
-# 1) 1080p보다 높은 화질(최대 4K)이 있으면 그걸 받고 나중에 HEVC로 변환한다.
-# 2) 없으면 호환성 높은 H.264(avc1) 1080p 이하를 받는다(변환 없음).
-# 3) 그것도 없으면 처음부터 합쳐진 mp4(보통 360p).
-VIDEO_FORMAT = (
-    "bv*[height>1080][height<=2160]+ba[ext=m4a]"
-    "/bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]"
-    "/b[ext=mp4][vcodec^=avc1]/b[ext=mp4]"
-)
+# 화질은 format_sort로 고른다: 상한(res:N) 이하에서 가장 높은 해상도,
+# 같은 해상도면 H.264 우선. 영상이 상한보다 낮으면 그 영상의 최대 화질.
+# H.264가 아닌 영상(1080p 초과 VP9·AV1 등)은 받은 뒤 HEVC로 변환한다.
+VIDEO_FORMAT = "bv*+ba[ext=m4a]/bv*+ba/b"
+MAX_HEIGHT = 2160  # "최대화질"의 상한(4K)
+QUALITY_CHOICES = (360, 480, 720, 1080, 1440, 2160)
 LOW_RES = 720  # 이보다 낮으면 저화질 안내
 
 _URL_RE = re.compile(
@@ -44,7 +42,13 @@ def extract_url(text: str) -> str:
     return match.group(0).rstrip(").,!?;:'")
 
 
-def build_options(out_dir: Path, with_id: bool = False, video: bool = False) -> dict:
+def parse_quality(label) -> "int | None":
+    """단축어에서 고른 화질 이름 → 최대 높이. 최대화질이거나 모르는 값이면 None."""
+    digits = re.sub(r"\D", "", str(label or ""))
+    return int(digits) if digits and int(digits) in QUALITY_CHOICES else None
+
+
+def build_options(out_dir: Path, with_id: bool = False, video: bool = False, max_height=None) -> dict:
     name = "%(title)s [%(id)s].%(ext)s" if with_id else "%(title)s.%(ext)s"
     opts = {
         "format": VIDEO_FORMAT if video else AUDIO_FORMAT,
@@ -55,6 +59,7 @@ def build_options(out_dir: Path, with_id: bool = False, video: bool = False) -> 
     }
     if video:
         opts["merge_output_format"] = "mp4"  # 합치기는 a-Shell 내장 ffmpeg가 한다
+        opts["format_sort"] = [f"res:{max_height or MAX_HEIGHT}", "vcodec:h264"]
     return opts
 
 
@@ -150,14 +155,22 @@ def convert_to_hevc(ydl, path: Path, height) -> Path:
 def main(argv: list) -> int:
     video = "--video" in argv
     argv = [a for a in argv if a != "--video"]
+    max_height = None
+    if "--quality" in argv:
+        i = argv.index("--quality")
+        max_height = parse_quality(argv[i + 1] if i + 1 < len(argv) else "")
+        del argv[i:i + 2]
     try:
         url = extract_url(" ".join(argv))
     except ValueError:
-        print("유튜브 링크를 넣어 주세요.\n사용법: python3 ytaudio.py [--video] \"유튜브 링크\"")
+        print("유튜브 링크를 넣어 주세요.\n사용법: python3 ytaudio.py [--video [--quality 최대화질|1080p|720p]] \"유튜브 링크\"")
         return 2
 
     out_dir = VIDEO_DIR if video else OUT_DIR
-    print("🎬 영상 받기를 시작해요…" if video else "🎵 음원 받기를 시작해요…")
+    if video:
+        print(f"🎬 영상 받기를 시작해요… (화질: {f'{max_height}p 이하' if max_height else '최대화질'})")
+    else:
+        print("🎵 음원 받기를 시작해요…")
     if not update_ytdlp():
         print("(도구 업데이트는 건너뛰었어요)")
 
@@ -165,11 +178,11 @@ def main(argv: list) -> int:
 
     out_dir.mkdir(parents=True, exist_ok=True)
     try:
-        with yt_dlp.YoutubeDL(build_options(out_dir, video=video)) as ydl:
+        with yt_dlp.YoutubeDL(build_options(out_dir, video=video, max_height=max_height)) as ydl:
             info = ydl.extract_info(url, download=False)
             path = Path(ydl.prepare_filename(info))
         # 제목이 같은 다른 곡이 이미 있으면 덮어쓰거나 건너뛰지 않도록 영상 ID를 붙인다
-        ydl = yt_dlp.YoutubeDL(build_options(out_dir, with_id=path.exists(), video=video))
+        ydl = yt_dlp.YoutubeDL(build_options(out_dir, with_id=path.exists(), video=video, max_height=max_height))
         with ydl:
             ydl.process_ie_result(info, download=True)
             path = Path(ydl.prepare_filename(info))
