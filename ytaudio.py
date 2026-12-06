@@ -26,6 +26,8 @@ AUDIO_FORMAT = "bestaudio[ext=m4a]"  # 원본 음질 그대로, 변환 없음
 VIDEO_FORMAT = "bv*+ba[ext=m4a]/bv*+ba/b"
 MAX_HEIGHT = 2160  # "최대화질"의 상한(4K)
 QUALITY_CHOICES = (360, 480, 720, 1080, 1440, 2160)
+# 맥 단축어의 "셸 스크립트 실행"은 PATH가 짧아서 Homebrew의 ffmpeg를 못 찾는다.
+TOOL_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
 LOW_RES = 720  # 이보다 낮으면 저화질 안내
 
 _URL_RE = re.compile(
@@ -48,7 +50,8 @@ def parse_quality(label) -> "int | None":
     return int(digits) if digits and int(digits) in QUALITY_CHOICES else None
 
 
-def build_options(out_dir: Path, with_id: bool = False, video: bool = False, max_height=None) -> dict:
+def build_options(out_dir: Path, with_id: bool = False, video: bool = False, max_height=None,
+                  quiet: bool = False) -> dict:
     base = "%(title)s (%(height)sp)" if video else "%(title)s"  # 영상은 화질별로 따로 저장
     name = f"{base} [%(id)s].%(ext)s" if with_id else f"{base}.%(ext)s"
     opts = {
@@ -61,7 +64,16 @@ def build_options(out_dir: Path, with_id: bool = False, video: bool = False, max
     if video:
         opts["merge_output_format"] = "mp4"  # 합치기는 a-Shell 내장 ffmpeg가 한다
         opts["format_sort"] = [f"res:{max_height or MAX_HEIGHT}", "vcodec:h264"]
+    if quiet:
+        opts.update(quiet=True, no_warnings=True, noprogress=True)
     return opts
+
+
+def add_tool_paths() -> None:
+    """있는 도구 폴더(Homebrew 등)를 PATH 앞에 붙인다. 이미 있으면 그대로."""
+    parts = os.environ.get("PATH", "").split(os.pathsep)
+    extra = [d for d in TOOL_DIRS if os.path.isdir(d) and d not in parts]
+    os.environ["PATH"] = os.pathsep.join(extra + parts)
 
 
 def friendly_error(exc: Exception) -> str:
@@ -108,6 +120,12 @@ def self_update(path: Path, fetch=_fetch) -> bool:
         return False
 
 
+def pip_args() -> list:
+    """맥에서는 전용 가상환경(venv) 안에서 돌기 때문에 --user를 쓰면 안 된다."""
+    in_venv = sys.prefix != sys.base_prefix
+    return ["install", *([] if in_venv else ["--user"]), "--upgrade", "--quiet", "yt-dlp"]
+
+
 def update_ytdlp() -> bool:
     """yt-dlp를 최신으로 올린다. pip를 프로세스 안에서 직접 호출한다.
 
@@ -120,7 +138,7 @@ def update_ytdlp() -> bool:
     try:
         from pip._internal.cli.main import main as pip_main
 
-        return pip_main(["install", "--user", "--upgrade", "--quiet", "yt-dlp"]) == 0
+        return pip_main(pip_args()) == 0
     except BaseException:  # pip가 SystemExit을 던질 수도 있음
         return False
     finally:
@@ -145,7 +163,7 @@ def hevc_bitrate(height) -> str:
 
 
 def convert_to_hevc(ydl, path: Path, height) -> Path:
-    """아이패드 하드웨어 인코더로 HEVC 변환. 성공해야만 원본을 바꾼다."""
+    """애플 하드웨어 인코더(아이패드·맥)로 HEVC 변환. 성공해야만 원본을 바꾼다."""
     from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
 
     tmp = path.with_name(path.stem + ".converting.mp4")
@@ -165,7 +183,9 @@ def convert_to_hevc(ydl, path: Path, height) -> Path:
 
 def main(argv: list) -> int:
     video = "--video" in argv
-    argv = [a for a in argv if a != "--video"]
+    quiet = "--quiet" in argv  # 맥 단축어 알림용: 결과 한 줄만 출력
+    argv = [a for a in argv if a not in ("--video", "--quiet")]
+    say = (lambda *a: None) if quiet else print
     max_height = None
     if "--quality" in argv:
         i = argv.index("--quality")
@@ -177,23 +197,25 @@ def main(argv: list) -> int:
         print("유튜브 링크를 넣어 주세요.\n사용법: python3 ytaudio.py [--video [--quality 최대화질|1080p|720p]] \"유튜브 링크\"")
         return 2
 
+    add_tool_paths()
     out_dir = VIDEO_DIR if video else OUT_DIR
     if video:
-        print(f"🎬 영상 받기를 시작해요… (화질: {f'{max_height}p 이하' if max_height else '최대화질'})")
+        say(f"🎬 영상 받기를 시작해요… (화질: {f'{max_height}p 이하' if max_height else '최대화질'})")
     else:
-        print("🎵 음원 받기를 시작해요…")
+        say("🎵 음원 받기를 시작해요…")
     if not update_ytdlp():
-        print("(도구 업데이트는 건너뛰었어요)")
+        say("(도구 업데이트는 건너뛰었어요)")
 
     import yt_dlp  # 업데이트 후에 불러와야 새 버전이 쓰인다
 
     out_dir.mkdir(parents=True, exist_ok=True)
     try:
-        with yt_dlp.YoutubeDL(build_options(out_dir, video=video, max_height=max_height)) as ydl:
+        with yt_dlp.YoutubeDL(build_options(out_dir, video=video, max_height=max_height, quiet=quiet)) as ydl:
             info = ydl.extract_info(url, download=False)
             path = Path(ydl.prepare_filename(info))
         # 제목이 같은 다른 곡이 이미 있으면 덮어쓰거나 건너뛰지 않도록 영상 ID를 붙인다
-        ydl = yt_dlp.YoutubeDL(build_options(out_dir, with_id=path.exists(), video=video, max_height=max_height))
+        ydl = yt_dlp.YoutubeDL(build_options(out_dir, with_id=path.exists(), video=video,
+                                             max_height=max_height, quiet=quiet))
         with ydl:
             ydl.process_ie_result(info, download=True)
             path = Path(ydl.prepare_filename(info))
@@ -204,8 +226,8 @@ def main(argv: list) -> int:
     height = info.get("height")
     converted = False
     if video and needs_hevc(info):
-        print(f"🔧 {height}p 영상을 어디서든 열리는 HEVC로 바꾸는 중이에요…")
-        print("   영상 길이 정도 걸려요. a-Shell 화면을 켜두세요.")
+        say(f"🔧 {height}p 영상을 어디서든 열리는 HEVC로 바꾸는 중이에요…")
+        say("   영상 길이 정도 걸려요. a-Shell 화면을 켜두세요.")
         try:
             path = convert_to_hevc(ydl, path, height)
             converted = True
@@ -214,12 +236,19 @@ def main(argv: list) -> int:
             print(f"(원인: {str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__})")
             return 1
 
+    summary = ""
+    if video and height:
+        codec = "HEVC" if converted else "H.264"
+        note = " — 고화질 버전이 없어서 저화질로 받았어요" if height < LOW_RES else ""
+        summary = f"{height}p {codec}{note}"
+    if quiet:
+        print(f"✅ 완료! {path.name}" + (f" · {summary}" if summary else ""))
+        return 0
+
     print(f"✅ 완료! {path.name}")
     if video:
-        if height:
-            codec = "HEVC" if converted else "H.264"
-            note = " — 고화질 버전이 없어서 저화질로 받았어요" if height < LOW_RES else ""
-            print(f"화질: {height}p {codec}{note}")
+        if summary:
+            print(f"화질: {summary}")
         print("파일 앱 → a-Shell → 영상 폴더에서 찾을 수 있어요.")
     else:
         print("파일 앱 → a-Shell → 음원 폴더에서 찾을 수 있어요.")
@@ -229,6 +258,7 @@ def main(argv: list) -> int:
 if __name__ == "__main__":
     _me = Path(__file__).resolve()
     if self_update(_me):
-        print("🔄 스크립트를 최신 버전으로 업데이트했어요.")
+        if "--quiet" not in sys.argv:
+            print("🔄 스크립트를 최신 버전으로 업데이트했어요.")
         sys.exit(runpy.run_path(str(_me))["main"](sys.argv[1:]))
     sys.exit(main(sys.argv[1:]))

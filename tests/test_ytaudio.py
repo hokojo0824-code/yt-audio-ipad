@@ -333,3 +333,50 @@ def test_video_filename_includes_quality(tmp_path):
 
 def test_audio_filename_unchanged(tmp_path):
     assert ytaudio.build_options(tmp_path)["outtmpl"] == str(tmp_path / "%(title)s.%(ext)s")
+
+
+# --- 맥 지원 -----------------------------------------------------------------
+
+def test_pip_args_use_user_outside_venv(monkeypatch):
+    monkeypatch.setattr(sys, "prefix", "/usr")
+    monkeypatch.setattr(sys, "base_prefix", "/usr")
+    assert "--user" in ytaudio.pip_args()
+
+
+def test_pip_args_skip_user_inside_venv(monkeypatch):
+    monkeypatch.setattr(sys, "prefix", "/Users/me/.ytaudio/venv")
+    monkeypatch.setattr(sys, "base_prefix", "/opt/homebrew/opt/python")
+    assert "--user" not in ytaudio.pip_args()
+    assert ytaudio.pip_args()[-1] == "yt-dlp"
+
+
+def test_add_tool_paths_prepends_existing_dirs(tmp_path, monkeypatch):
+    brew = tmp_path / "homebrew" / "bin"
+    brew.mkdir(parents=True)
+    monkeypatch.setattr(ytaudio, "TOOL_DIRS", (str(brew), str(tmp_path / "missing")))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    ytaudio.add_tool_paths()
+    import os
+    assert os.environ["PATH"] == f"{brew}:/usr/bin:/bin"
+    ytaudio.add_tool_paths()  # 두 번 불러도 중복 없음
+    assert os.environ["PATH"].count(str(brew)) == 1
+
+
+def test_quiet_options(tmp_path):
+    o = ytaudio.build_options(tmp_path, video=True, quiet=True)
+    assert o["quiet"] is True and o["no_warnings"] is True and o["noprogress"] is True
+    assert "quiet" not in ytaudio.build_options(tmp_path)
+
+
+def test_main_quiet_prints_only_result(fake, capsys):
+    FakeYDL.info = {"title": "뮤비", "id": "vid", "ext": "mp4", "height": 1080, "vcodec": "avc1"}
+    assert ytaudio.main(["--quiet", "--video", "--quality", "1080p", URL]) == 0
+    lines = [l for l in capsys.readouterr().out.splitlines() if l.strip()]
+    assert lines == ["✅ 완료! 뮤비 (1080p).mp4 · 1080p H.264"]
+
+
+def test_main_quiet_error_still_printed(fake, capsys):
+    FakeYDL.error = Exception("Video unavailable")
+    assert ytaudio.main(["--quiet", URL]) == 1
+    out = capsys.readouterr().out
+    assert out.startswith("❌") and "볼 수 없는" in out
